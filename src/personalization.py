@@ -11,8 +11,7 @@ def calculate_preference_scores(
     feedback_records
 ):
     """
-    Calculate preference scores for candidate songs
-    using a user's likes and dislikes.
+    Calculate preference scores for candidate songs.
 
     Positive scores indicate stronger similarity to
     liked songs than disliked songs.
@@ -63,16 +62,12 @@ def calculate_preference_scores(
             "One or more candidate tracks are missing from the dataset."
         )
 
-    # Start with zero scores
-    preference_scores = np.zeros(len(candidates))
-
     # Calculate similarity to liked songs
     if liked_indices:
         liked_similarity = cosine_similarity(
             X_scaled.iloc[candidate_indices],
             X_scaled.iloc[liked_indices]
         )
-
         liked_scores = liked_similarity.mean(axis=1)
     else:
         liked_scores = np.zeros(len(candidates))
@@ -83,17 +78,65 @@ def calculate_preference_scores(
             X_scaled.iloc[candidate_indices],
             X_scaled.iloc[disliked_indices]
         )
-
         disliked_scores = disliked_similarity.mean(axis=1)
     else:
         disliked_scores = np.zeros(len(candidates))
 
+    # Preference = similarity to liked - similarity to disliked
     preference_scores = liked_scores - disliked_scores
 
     results = candidates.copy()
     results["preference_score"] = preference_scores
 
     return results
+
+
+def apply_artist_diversity(recommendations, top_n):
+    """
+    Reduce repeated artists in the recommendation list.
+
+    First pass selects tracks with unique artists.
+    Second pass fills remaining slots if necessary.
+    """
+
+    if recommendations.empty:
+        return recommendations.copy()
+
+    if "artists" not in recommendations.columns:
+        return recommendations.head(top_n).reset_index(drop=True)
+
+    selected_indices = []
+    skipped_indices = []
+    seen_artists = set()
+
+    # First pass: prefer tracks with new artists
+    for index, row in recommendations.iterrows():
+
+        artists = str(row["artists"]).split(";")
+
+        artist_set = {
+            artist.strip().casefold()
+            for artist in artists
+            if artist.strip()
+        }
+
+        if not artist_set.intersection(seen_artists):
+            selected_indices.append(index)
+            seen_artists.update(artist_set)
+        else:
+            skipped_indices.append(index)
+
+        if len(selected_indices) == top_n:
+            break
+
+    # Second pass: fill remaining slots if needed
+    remaining_slots = top_n - len(selected_indices)
+
+    selected_indices.extend(
+        skipped_indices[:remaining_slots]
+    )
+
+    return recommendations.loc[selected_indices].reset_index(drop=True)
 
 
 def personalize_recommendations(
@@ -107,49 +150,79 @@ def personalize_recommendations(
     preference_weight=0.30
 ):
     """
-    Rerank existing recommendations using user feedback.
+    Rerank recommendations using user feedback.
 
-    Lower original scores are treated as better by default.
+    Lower original scores are treated as better.
+    Higher final scores indicate better recommendations.
     """
 
+    # Validate inputs
     if not 0 <= preference_weight <= 1:
-        raise ValueError("preference_weight must be between 0 and 1.")
+        raise ValueError(
+            "preference_weight must be between 0 and 1."
+        )
 
     if top_n <= 0:
         raise ValueError("top_n must be greater than zero.")
 
+    if min_feedback < 0:
+        raise ValueError("min_feedback cannot be negative.")
+
     if score_column not in candidates.columns:
-        raise ValueError(f"Missing score column: {score_column}")
+        raise ValueError(
+            f"Missing score column: {score_column}"
+        )
 
     if candidates.empty:
         return candidates.copy()
 
-    # Keep baseline recommendations when feedback is insufficient
+    # Exclude tracks already rated by the user
+    rated_track_ids = {
+        record["track_id"]
+        for record in feedback_records
+    }
+
+    unrated_candidates = candidates[
+        ~candidates["track_id"].isin(rated_track_ids)
+    ].copy()
+
+    if unrated_candidates.empty:
+        return unrated_candidates
+
+    # Fallback to baseline if feedback is insufficient
     if len(feedback_records) < min_feedback:
-        return candidates.head(top_n).copy()
+        return apply_artist_diversity(
+            unrated_candidates.head(top_n),
+            top_n
+        )
 
     # Calculate feedback preference scores
     scored = calculate_preference_scores(
-        candidates,
+        unrated_candidates,
         df,
         X_scaled,
         feedback_records
     )
 
-    # Convert original scores into relevance scores.
-    # Lower mood distance means better relevance.
+    # Convert baseline scores into relevance scores
+    # Lower mood distance means better relevance
     baseline_scores = scored[score_column].astype(float)
 
-    baseline_range = baseline_scores.max() - baseline_scores.min()
+    baseline_range = (
+        baseline_scores.max() - baseline_scores.min()
+    )
 
     if baseline_range == 0:
         baseline_relevance = pd.Series(
-            0.5, index=scored.index
+            0.5,
+            index=scored.index
         )
     else:
         baseline_relevance = (
-            1 - (baseline_scores - baseline_scores.min())
-            / baseline_range
+            1 - (
+                (baseline_scores - baseline_scores.min())
+                / baseline_range
+            )
         )
 
     # Normalize preference scores
@@ -161,7 +234,8 @@ def personalize_recommendations(
 
     if preference_range == 0:
         normalized_preferences = pd.Series(
-            0.5, index=scored.index
+            0.5,
+            index=scored.index
         )
     else:
         normalized_preferences = (
@@ -175,10 +249,16 @@ def personalize_recommendations(
         + preference_weight * normalized_preferences
     )
 
-    # Higher final score means a better recommendation
+    # Sort by final recommendation score
     scored = scored.sort_values(
         "final_score",
         ascending=False
     )
 
-    return scored.head(top_n).reset_index(drop=True)
+    # Apply artist diversity after personalization
+    recommendations = apply_artist_diversity(
+        scored,
+        top_n
+    )
+
+    return recommendations
