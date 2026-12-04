@@ -1,0 +1,3 @@
+system,mood,artist_diversity,genre_diversity,average_mood_distance
+Baseline,Focus,13,8,0.200332823685594
+Personalized,Focus,13,8,0.20778146384086477

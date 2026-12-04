@@ -22,3 +22,20 @@ Thumbs.db
 
 # Dataset files
 data/raw/*.csv
+
+# Frontend
+frontend/dist/
+frontend/.vite/
+
+# Python test and generated files
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment files
+.env.*
+!.env.example
+
+# Temporary testing scripts
+cleanup_test_feedback.py
+test_real_feedback.py
