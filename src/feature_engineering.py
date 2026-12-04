@@ -19,31 +19,39 @@ AUDIO_FEATURES = [
 
 def prepare_audio_features(df):
     """
-    Select, clean and standardise audio features.
+    Prepare audio features for model training.
 
-    Returns:
-        X_scaled: Standardised audio features
-        scaler: Fitted StandardScaler
-        tempo_median: Median tempo used for imputation
+    Steps:
+    1. Select audio features.
+    2. Convert tempo to numeric.
+    3. Treat zero tempo values as missing.
+    4. Replace missing tempo with the median.
+    5. Scale all features using StandardScaler.
     """
 
-    # Select continuous audio features
     X = df[AUDIO_FEATURES].copy()
 
-    # Mark invalid tempo values
-    X["tempo"] = X["tempo"].replace(0, np.nan)
+    # Convert tempo to numeric float values
+    X["tempo"] = pd.to_numeric(
+        X["tempo"], errors="coerce"
+    ).astype("float64")
 
-    # Calculate median tempo
+    # Treat zero tempo as missing
+    X.loc[X["tempo"] == 0, "tempo"] = np.nan
+
+    # Calculate median tempo for missing-value imputation
     tempo_median = X["tempo"].median()
 
-    # Fill missing tempo values
-    X["tempo"] = X["tempo"].fillna(tempo_median)
+    if pd.isna(tempo_median):
+        raise ValueError("No valid tempo values available for imputation.")
 
-    # Standardise features
+    # Fill missing tempo values
+    X["tempo"] = X["tempo"].fillna(float(tempo_median))
+
+    # Scale audio features
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
 
-    # Preserve column names and indices
     X_scaled = pd.DataFrame(
         X_scaled,
         columns=AUDIO_FEATURES,
@@ -55,19 +63,31 @@ def prepare_audio_features(df):
 
 def transform_audio_features(df, scaler, tempo_median):
     """
-    Transform audio features using previously fitted
-    preprocessing parameters.
+    Transform new audio data using an already-fitted scaler.
+
+    The same tempo median and scaler from training are reused.
     """
 
     X = df[AUDIO_FEATURES].copy()
 
-    X["tempo"] = X["tempo"].replace(0, np.nan)
-    X["tempo"] = X["tempo"].fillna(tempo_median)
+    # Convert tempo to numeric float values
+    X["tempo"] = pd.to_numeric(
+        X["tempo"], errors="coerce"
+    ).astype("float64")
 
+    # Treat zero tempo as missing
+    X.loc[X["tempo"] == 0, "tempo"] = np.nan
+
+    # Fill missing tempo using the training median
+    X["tempo"] = X["tempo"].fillna(float(tempo_median))
+
+    # Apply the existing scaler (do not fit again)
     X_scaled = scaler.transform(X)
 
-    return pd.DataFrame(
+    X_scaled = pd.DataFrame(
         X_scaled,
         columns=AUDIO_FEATURES,
         index=df.index
     )
+
+    return X_scaled
