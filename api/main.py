@@ -578,50 +578,46 @@ def search_tracks(
 
 @app.get("/recommendations/similar")
 def similar_recommendations(
-    track_name: str,
-    artist_name: str,
+    track_id: str = Query(min_length=1),
     top_n: int = Query(default=10, ge=1, le=50),
 ):
+    """
+    Recommend tracks using the exact selected dataset track ID.
+    This avoids ambiguous matches when titles or artist names repeat.
+    """
+
+    selected_matches = app.state.df[
+        app.state.df["track_id"].astype(str) == str(track_id)
+    ]
+
+    if selected_matches.empty:
+        raise HTTPException(
+            status_code=404,
+            detail="Selected track was not found.",
+        )
+
+    if len(selected_matches) != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Selected track ID is not unique in the dataset.",
+        )
+
+    selected_track = selected_matches.iloc[0]
+
     try:
         recommendations = recommend_similar_songs(
-            track_name=track_name,
-            artist_name=artist_name,
+            track_id=track_id,
             df=app.state.df,
             X_scaled=app.state.X_scaled,
             top_n=top_n,
         )
 
-        selected_matches = app.state.df[
-            (
-                app.state.df["track_name"].str.lower()
-                == track_name.lower()
-            )
-            &
-            (
-                app.state.df["artists"]
-                .str.lower()
-                .str.contains(
-                    artist_name.lower(),
-                    regex=False,
-                )
-            )
-        ]
-
-        if len(selected_matches) != 1:
-            raise ValueError(
-                "Could not uniquely identify the selected song."
-            )
-
-        selected_track = selected_matches.iloc[0]
-
         results = []
 
-        for record in recommendations.to_dict(
-            orient="records"
-        ):
+        for record in recommendations.to_dict(orient="records"):
             matching_track = app.state.df[
-                app.state.df["track_id"]
-                == record["track_id"]
+                app.state.df["track_id"].astype(str)
+                == str(record["track_id"])
             ]
 
             if matching_track.empty:
@@ -638,8 +634,9 @@ def similar_recommendations(
 
         return {
             "selected_track": {
-                "track_name": track_name,
-                "artist_name": artist_name,
+                "track_id": str(selected_track["track_id"]),
+                "track_name": selected_track["track_name"],
+                "artist_name": selected_track["artists"],
             },
             "recommendations": results,
         }

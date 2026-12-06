@@ -1148,10 +1148,8 @@ function App() {
 
   const findSimilarSongs = async (event) => {
     event.preventDefault();
-    const trackName = selectedTrack?.track_name || exploreTrack.trim();
-    const artistName = selectedTrack?.artists || exploreArtist.trim();
 
-    if (!trackName || !artistName) {
+    if (!selectedTrack?.track_id) {
       setSimilarError("Search for a song and select the exact track first.");
       return;
     }
@@ -1162,8 +1160,7 @@ function App() {
 
     try {
       const params = new URLSearchParams({
-        track_name: trackName,
-        artist_name: artistName,
+        track_id: String(selectedTrack.track_id),
         top_n: "10",
       });
       const response = await fetch(`${API_BASE_URL}/recommendations/similar?${params}`);
