@@ -1,6 +1,9 @@
-
+import re
+import unicodedata
 import numpy as np
 import pandas as pd
+
+from collections import defaultdict
 from sklearn.metrics.pairwise import cosine_similarity
 
 from src.feedback import get_user_feedback
@@ -9,39 +12,193 @@ from src.library import (
     get_playlists,
     get_playlist_tracks,
 )
+from src.listening_history import get_user_listening_history
 
 
-# Initial preference weights.
-# These are heuristic starting values, not trained parameters.
+# ============================================================
+# 1. USER INTERACTION WEIGHTS
+# ============================================================
+
 LIKE_WEIGHT = 3.0
 DISLIKE_WEIGHT = -4.0
-SAVE_WEIGHT = 1.5
-PLAYLIST_WEIGHT = 1.0
+SAVE_WEIGHT = 2.0
+PLAYLIST_WEIGHT = 2.0
+LISTEN_WEIGHT = 1.5
 
+MIN_LISTEN_SECONDS = 20
+
+
+# ============================================================
+# 2. RECOMMENDATION WEIGHTS
+# ============================================================
+
+AUDIO_WEIGHT = 0.50
+ARTIST_WEIGHT = 0.30
+GENRE_WEIGHT = 0.20
+
+MAX_TRACKS_PER_ARTIST = 2
+
+
+
+# ============================================================
+# 3. GENERAL HELPER FUNCTIONS
+# ============================================================
+
+def normalize_track_id(track_id):
+    """Convert track IDs into consistent strings."""
+
+    if track_id is None:
+        return None
+
+    try:
+        if pd.isna(track_id):
+            return None
+    except (TypeError, ValueError):
+        pass
+
+    track_id = str(track_id).strip()
+    return track_id if track_id else None
+
+
+def split_metadata(value):
+    """
+    Convert artist or genre metadata into a set of
+    lowercase tokens.
+
+    Supports semicolon-separated strings and list-like values.
+    """
+
+    if value is None:
+        return set()
+
+    try:
+        if pd.isna(value):
+            return set()
+    except (TypeError, ValueError):
+        pass
+
+    if isinstance(value, (list, tuple, set, np.ndarray)):
+        values = value
+    else:
+        values = str(value).split(";")
+
+    tokens = set()
+
+    for item in values:
+        if item is None:
+            continue
+
+        try:
+            if pd.isna(item):
+                continue
+        except (TypeError, ValueError):
+            pass
+
+        token = str(item).strip().casefold()
+
+        if token:
+            tokens.add(token)
+
+    return tokens
+
+
+def normalize_identity_text(value):
+    """
+    Normalize text for duplicate-song detection.
+
+    Case, accents, punctuation and repeated whitespace do not
+    create separate identities.
+    """
+
+    if value is None:
+        return ""
+
+    text = str(value).casefold().strip()
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(
+        character
+        for character in text
+        if not unicodedata.combining(character)
+    )
+
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def build_song_identity(track_name, artists):
+    """
+    Create a canonical identity from normalized song title
+    and its artist set.
+
+    Different Spotify IDs for the same title and artist(s)
+    will share the same identity.
+    """
+
+    normalized_title = normalize_identity_text(track_name)
+
+    # A title may include a featured-artist suffix while the
+    # artist column already contains the artist information.
+    normalized_title = re.sub(
+        r"\b(feat|ft|featuring)\b.*$",
+        "",
+        normalized_title
+    ).strip()
+
+    normalized_artists = tuple(
+        sorted(
+            normalize_identity_text(artist)
+            for artist in split_metadata(artists)
+            if normalize_identity_text(artist)
+        )
+    )
+
+    if not normalized_title or not normalized_artists:
+        return None
+
+    return normalized_title, normalized_artists
+
+
+# ============================================================
+# 4. RETRIEVE USER INTERACTIONS
+# ============================================================
 
 def get_user_interactions(user_id, access_token):
     """
-    Retrieve all preference signals for one user.
+    Retrieve preference signals from likes/dislikes, saved
+    tracks, playlists and qualifying listening history.
 
-    Explicit feedback takes priority over implicit library signals.
-    A track appearing in multiple playlists is counted only once.
+    Priority:
+        Like/Dislike > Saved > Playlist > Listening history
+
+    Each distinct track contributes once.
+    Explicit feedback overrides implicit signals.
     """
 
     feedback_records = get_user_feedback(user_id, access_token)
     saved_records = get_saved_tracks(user_id, access_token)
     playlists = get_playlists(user_id, access_token)
 
-    feedback_by_track = {
-        str(record["track_id"]): int(record["feedback"])
-        for record in feedback_records
-        if record.get("track_id") is not None
-    }
+    listening_records = get_user_listening_history(
+        user_id,
+        access_token,
+        limit=100
+    )
 
-    saved_track_ids = {
-        str(record["track_id"])
-        for record in saved_records
-        if record.get("track_id") is not None
-    }
+    feedback_by_track = {}
+
+    for record in feedback_records:
+        track_id = normalize_track_id(record.get("track_id"))
+
+        if track_id is not None:
+            feedback_by_track[track_id] = int(record["feedback"])
+
+    saved_track_ids = set()
+
+    for record in saved_records:
+        track_id = normalize_track_id(record.get("track_id"))
+
+        if track_id is not None:
+            saved_track_ids.add(track_id)
 
     playlist_track_ids = set()
 
@@ -58,61 +215,311 @@ def get_user_interactions(user_id, access_token):
         )
 
         for record in tracks:
-            track_id = record.get("track_id")
+            track_id = normalize_track_id(record.get("track_id"))
 
             if track_id is not None:
-                playlist_track_ids.add(str(track_id))
+                playlist_track_ids.add(track_id)
 
-    # One final weight per distinct track.
-    # Explicit likes/dislikes override saved and playlist signals.
-    track_weights = {}
+    listened_track_ids = set()
+
+    for record in listening_records:
+        track_id = normalize_track_id(record.get("track_id"))
+
+        if track_id is None:
+            continue
+
+        listened_seconds = int(
+            record.get("listened_seconds", 0) or 0
+        )
+
+        if listened_seconds >= MIN_LISTEN_SECONDS:
+            listened_track_ids.add(track_id)
 
     all_track_ids = (
         set(feedback_by_track)
         | saved_track_ids
         | playlist_track_ids
+        | listened_track_ids
     )
 
-    for track_id in all_track_ids:
+    track_weights = {}
 
+    for track_id in all_track_ids:
         if track_id in feedback_by_track:
             feedback = feedback_by_track[track_id]
-
-            if feedback == 1:
-                track_weights[track_id] = LIKE_WEIGHT
-            else:
-                track_weights[track_id] = DISLIKE_WEIGHT
+            track_weights[track_id] = (
+                LIKE_WEIGHT if feedback == 1
+                else DISLIKE_WEIGHT
+            )
 
         elif track_id in saved_track_ids:
             track_weights[track_id] = SAVE_WEIGHT
 
-        else:
+        elif track_id in playlist_track_ids:
             track_weights[track_id] = PLAYLIST_WEIGHT
+
+        elif track_id in listened_track_ids:
+            track_weights[track_id] = LISTEN_WEIGHT
+
 
     return track_weights
 
 
-def apply_artist_diversity(recommendations, top_n):
+# ============================================================
+# 5. BUILD TRACK CATALOGUE
+# ============================================================
+
+def build_track_catalogue(df):
     """
-    Prefer different artists while filling remaining slots
-    when there are not enough unique artists.
+    Build one catalogue entry per unique track ID.
+
+    Preserve all artist and genre associations for duplicate
+    track IDs. Supports both 'track_genre' and 'genres'.
+    """
+
+    if "track_id" not in df.columns:
+        raise ValueError("Dataset must contain track_id.")
+
+    if "artists" not in df.columns:
+        raise ValueError("Dataset must contain artists.")
+
+    track_positions = {}
+    track_metadata = {}
+
+    genre_columns = [
+        column
+        for column in ("track_genre", "genres")
+        if column in df.columns
+    ]
+
+    for position, row in enumerate(df.itertuples(index=False)):
+        track_id = normalize_track_id(getattr(row, "track_id"))
+
+        if track_id is None:
+            continue
+
+        if track_id not in track_positions:
+            track_positions[track_id] = position
+            track_metadata[track_id] = {
+                "artists": set(),
+                "genres": set()
+            }
+
+        track_metadata[track_id]["artists"].update(
+            split_metadata(getattr(row, "artists"))
+        )
+
+        for column in genre_columns:
+            track_metadata[track_id]["genres"].update(
+                split_metadata(getattr(row, column))
+            )
+
+    return track_positions, track_metadata
+
+
+# ============================================================
+# 6. BUILD ARTIST AND GENRE PREFERENCE PROFILES
+# ============================================================
+
+def build_token_preferences(track_weights, track_metadata, token_type):
+    """Build weighted positive and negative artist/genre profiles."""
+
+    positive_preferences = defaultdict(float)
+    negative_preferences = defaultdict(float)
+
+    for track_id, weight in track_weights.items():
+        metadata = track_metadata.get(track_id)
+
+        if not metadata:
+            continue
+
+        tokens = metadata.get(token_type, set())
+
+        if not tokens:
+            continue
+
+        target = (
+            positive_preferences
+            if weight > 0
+            else negative_preferences
+        )
+
+        token_weight = abs(weight) / len(tokens)
+
+        for token in tokens:
+            target[token] += token_weight
+
+    return dict(positive_preferences), dict(negative_preferences)
+
+
+# ============================================================
+# 7. NORMALIZE TOKEN PREFERENCES
+# ============================================================
+
+def normalize_token_preferences(preferences):
+    """
+    Normalize each token relative to the strongest preference
+    in the same category. The strongest preference becomes 1.0.
+    """
+
+    if not preferences:
+        return {}
+
+    maximum_weight = max(preferences.values())
+
+    if maximum_weight <= 0:
+        return {}
+
+    return {
+        token: weight / maximum_weight
+        for token, weight in preferences.items()
+    }
+
+
+# ============================================================
+# 8. CALCULATE ARTIST AND GENRE SCORES
+# ============================================================
+
+def calculate_metadata_score(
+    candidate_ids,
+    candidate_metadata,
+    positive_preferences,
+    negative_preferences
+):
+    """
+    Calculate metadata scores.
+
+    Positive and negative profiles are normalized separately.
+    Candidate tokens are averaged to avoid inflated scores for
+    collaborations or tracks with multiple genre labels.
+    """
+
+    normalized_positive = normalize_token_preferences(
+        positive_preferences
+    )
+
+    normalized_negative = normalize_token_preferences(
+        negative_preferences
+    )
+
+    scores = []
+
+    for track_id in candidate_ids:
+        metadata = candidate_metadata.get(track_id, {})
+        tokens = metadata.get("current_tokens", set())
+
+        if not tokens:
+            scores.append(0.0)
+            continue
+
+        token_scores = []
+
+        for token in tokens:
+            positive_score = normalized_positive.get(token, 0.0)
+            negative_score = normalized_negative.get(token, 0.0)
+
+            token_scores.append(
+                positive_score - negative_score
+            )
+
+        scores.append(float(np.mean(token_scores)))
+
+    return np.asarray(scores, dtype=float)
+
+
+
+
+
+
+# ============================================================
+# 9. DEDUPLICATE SONGS
+# ============================================================
+
+def deduplicate_recommendations(recommendations):
+    """
+    Remove duplicate song identities even when Spotify IDs differ.
+
+    Identity is based on normalized track title and artist set.
+    When duplicates exist, retain the row with the highest
+    preference score.
+    """
+
+    if recommendations.empty:
+        return recommendations.copy()
+
+    result = recommendations.copy()
+
+    result["_song_identity"] = result.apply(
+        lambda row: build_song_identity(
+            row.get("track_name"),
+            row.get("artists")
+        ),
+        axis=1
+    )
+
+    # Rows without a usable title/artist identity are retained;
+    # they cannot safely be classified as duplicates.
+    identifiable = result["_song_identity"].notna()
+
+    identified_rows = result.loc[identifiable].copy()
+    unidentified_rows = result.loc[~identifiable].copy()
+
+    if not identified_rows.empty:
+        identified_rows = identified_rows.sort_values(
+            "preference_score",
+            ascending=False,
+            kind="stable"
+        )
+
+        identified_rows = identified_rows.drop_duplicates(
+            subset=["_song_identity"],
+            keep="first"
+        )
+
+    result = pd.concat(
+        [identified_rows, unidentified_rows],
+        ignore_index=True
+    )
+
+    return result.drop(
+        columns=["_song_identity"],
+        errors="ignore"
+    )
+
+
+# ============================================================
+# 10. ARTIST DIVERSITY
+# ============================================================
+
+def apply_artist_diversity(
+    recommendations,
+    top_n,
+    max_per_artist=MAX_TRACKS_PER_ARTIST
+):
+    """
+    Allow up to two recommendations per artist before
+    prioritising other artists.
     """
 
     selected = []
     skipped = []
-    seen_artists = set()
+    artist_counts = defaultdict(int)
 
     for _, row in recommendations.iterrows():
+        artists = split_metadata(row.get("artists", ""))
 
-        artists = {
-            artist.strip().casefold()
-            for artist in str(row.get("artists", "")).split(";")
-            if artist.strip()
-        }
-
-        if artists.isdisjoint(seen_artists):
+        if not artists:
             selected.append(row)
-            seen_artists.update(artists)
+
+        elif all(
+            artist_counts[artist] < max_per_artist
+            for artist in artists
+        ):
+            selected.append(row)
+
+            for artist in artists:
+                artist_counts[artist] += 1
+
         else:
             skipped.append(row)
 
@@ -132,28 +539,49 @@ def apply_artist_diversity(recommendations, top_n):
     return pd.DataFrame(selected).reset_index(drop=True)
 
 
+# ============================================================
+# 11. DEBUG PREFERENCE PROFILES
+# ============================================================
+
+
+
+# ============================================================
+# 11B. RECOMMENDATION DISTRIBUTION DIAGNOSTICS
+# ============================================================
+
+
+
+
+
+# ============================================================
+# 12. MAIN MADE FOR YOU RECOMMENDER
+# ============================================================
+
 def get_made_for_you_recommendations(
     user_id,
     access_token,
     df,
     X_scaled,
-    top_n=10,
+    top_n=10
 ):
     """
-    Generate recommendations using the user's overall music taste.
+    Generate hybrid personalised music recommendations.
 
-    Signals:
-        Like       = +3.0
-        Dislike    = -4.0
-        Saved      = +1.5
-        Playlist   = +1.0
+    Recommendation signals:
+        Audio similarity:  50%
+        Artist preference: 30%
+        Genre preference:  20%
 
-    Uses cosine similarity between standardized audio features
-    and weighted positive/negative preference profiles.
+    Listening activity qualifies after 20 seconds.
+    Each distinct interacted track contributes once.
+    Duplicate song identities are removed before ranking.
     """
 
     if top_n < 1:
         raise ValueError("top_n must be at least 1.")
+
+    if df.empty:
+        return df.copy()
 
     if "track_id" not in df.columns:
         raise ValueError("Dataset must contain track_id.")
@@ -161,43 +589,46 @@ def get_made_for_you_recommendations(
     if "artists" not in df.columns:
         raise ValueError("Dataset must contain artists.")
 
+    if "track_name" not in df.columns:
+        raise ValueError("Dataset must contain track_name.")
+
     if len(df) != len(X_scaled):
         raise ValueError(
             "Dataset and scaled feature matrix must have equal lengths."
         )
 
-    if df.empty:
-        return df.copy()
+    X = np.asarray(X_scaled, dtype=float)
 
-    # Step 1: Retrieve the user's interactions.
+    if not np.isfinite(X).all():
+        raise ValueError(
+            "Scaled audio features contain invalid values."
+        )
+
+    # STEP 1: Retrieve user interactions.
     track_weights = get_user_interactions(
         user_id,
         access_token
     )
 
-    # Step 2: Map catalogue track IDs to feature-matrix positions.
-    track_positions = {
-        str(track_id): position
-        for position, track_id in enumerate(df["track_id"])
-        if pd.notna(track_id)
-    }
+    # STEP 2: Build unique-track catalogue.
+    track_positions, track_metadata = build_track_catalogue(df)
 
+    # STEP 3: Match interactions with dataset tracks.
     positive_positions = []
     positive_weights = []
 
     negative_positions = []
     negative_weights = []
 
-    interacted_positions = set()
+    interacted_track_ids = set()
 
     for track_id, weight in track_weights.items():
-
         position = track_positions.get(track_id)
 
         if position is None:
             continue
 
-        interacted_positions.add(position)
+        interacted_track_ids.add(track_id)
 
         if weight > 0:
             positive_positions.append(position)
@@ -207,20 +638,10 @@ def get_made_for_you_recommendations(
             negative_positions.append(position)
             negative_weights.append(abs(weight))
 
-    # Step 3: Prepare the standardized feature matrix.
-    X = np.asarray(X_scaled, dtype=float)
-
-    if not np.isfinite(X).all():
-        raise ValueError(
-            "Scaled audio features contain invalid values."
-        )
-
-    # Step 4: Handle cold-start users.
-    # If no interactions match the catalogue, use popularity
-    # when available, otherwise return a stable catalogue fallback.
+    # STEP 4: Cold-start fallback.
     if not positive_positions and not negative_positions:
-
-        fallback = df.copy()
+        fallback_positions = list(track_positions.values())
+        fallback = df.iloc[fallback_positions].copy()
 
         if "popularity" in fallback.columns:
             fallback = fallback.sort_values(
@@ -229,85 +650,156 @@ def get_made_for_you_recommendations(
                 kind="stable"
             )
 
-        fallback = fallback.head(top_n).copy()
+        fallback["audio_preference_score"] = 0.0
+        fallback["artist_preference_score"] = 0.0
+        fallback["genre_preference_score"] = 0.0
         fallback["preference_score"] = 0.0
         fallback["recommendation_basis"] = "discovery"
+
+        fallback = deduplicate_recommendations(fallback)
 
         return apply_artist_diversity(
             fallback,
             top_n
-        )
+        ).head(top_n).reset_index(drop=True)
 
-    # Step 5: Build weighted positive and negative profiles.
+    # STEP 5: Build audio preference profiles.
     positive_profile = None
     negative_profile = None
 
     if positive_positions:
-        positive_vectors = X[positive_positions]
-
         positive_profile = np.average(
-            positive_vectors,
+            X[positive_positions],
             axis=0,
             weights=positive_weights
         ).reshape(1, -1)
 
     if negative_positions:
-        negative_vectors = X[negative_positions]
-
         negative_profile = np.average(
-            negative_vectors,
+            X[negative_positions],
             axis=0,
             weights=negative_weights
         ).reshape(1, -1)
 
-    # Step 6: Exclude tracks the user has already interacted with.
-    candidate_positions = [
-        position
-        for position in range(len(df))
-        if position not in interacted_positions
+    # STEP 6: Build artist and genre preferences.
+    positive_artists, negative_artists = build_token_preferences(
+        track_weights,
+        track_metadata,
+        "artists"
+    )
+
+    positive_genres, negative_genres = build_token_preferences(
+        track_weights,
+        track_metadata,
+        "genres"
+    )
+
+    # STEP 7: Print debugging information.
+
+    # STEP 8: Exclude previously interacted track IDs.
+    candidate_track_ids = [
+        track_id
+        for track_id in track_positions
+        if track_id not in interacted_track_ids
     ]
 
-    if not candidate_positions:
+    if not candidate_track_ids:
         return df.iloc[0:0].copy()
 
-    candidates = df.iloc[candidate_positions].copy()
+    candidate_positions = [
+        track_positions[track_id]
+        for track_id in candidate_track_ids
+    ]
 
+    candidates = df.iloc[candidate_positions].copy()
     candidate_vectors = X[candidate_positions]
 
-    # Step 7: Calculate preference similarity.
-    preference_scores = np.zeros(
+    # STEP 9: Calculate audio similarity.
+    audio_scores = np.zeros(
         len(candidate_positions),
         dtype=float
     )
 
     if positive_profile is not None:
-        positive_similarity = cosine_similarity(
+        audio_scores += cosine_similarity(
             candidate_vectors,
             positive_profile
         ).ravel()
 
-        preference_scores += positive_similarity
-
     if negative_profile is not None:
-        negative_similarity = cosine_similarity(
+        audio_scores -= cosine_similarity(
             candidate_vectors,
             negative_profile
         ).ravel()
 
-        preference_scores -= negative_similarity
+    # STEP 10: Calculate artist preference scores.
+    artist_metadata = {
+        track_id: {
+            "current_tokens": track_metadata[track_id]["artists"]
+        }
+        for track_id in candidate_track_ids
+    }
 
-    candidates["preference_score"] = preference_scores
-    candidates["recommendation_basis"] = "taste_profile"
+    artist_scores = calculate_metadata_score(
+        candidate_track_ids,
+        artist_metadata,
+        positive_artists,
+        negative_artists
+    )
 
-    # Step 8: Rank recommendations.
+    # STEP 10A: Diagnose candidates matching a disliked artist.
+    # This is diagnostic only; it does not change recommendation scores.
+
+    # STEP 11: Calculate genre preference scores.
+    genre_metadata = {
+        track_id: {
+            "current_tokens": track_metadata[track_id]["genres"]
+        }
+        for track_id in candidate_track_ids
+    }
+
+    genre_scores = calculate_metadata_score(
+        candidate_track_ids,
+        genre_metadata,
+        positive_genres,
+        negative_genres
+    )
+
+
+
+    # STEP 12: Combine recommendation signals.
+    candidates["audio_preference_score"] = audio_scores
+    candidates["artist_preference_score"] = artist_scores
+    candidates["genre_preference_score"] = genre_scores
+
+    candidates["preference_score"] = (
+        AUDIO_WEIGHT * audio_scores
+        + ARTIST_WEIGHT * artist_scores
+        + GENRE_WEIGHT * genre_scores
+    )
+
+    candidates["recommendation_basis"] = "hybrid_personalization"
+
+    # STEP 13: Remove duplicate songs before ranking and diversity.
+    candidates = deduplicate_recommendations(candidates)
+
+    # STEP 14: Rank candidates.
     candidates = candidates.sort_values(
         "preference_score",
         ascending=False,
         kind="stable"
     )
 
-    # Step 9: Apply artist diversity.
-    return apply_artist_diversity(
+    # STEP 15: Build the actual API recommendations.
+    # The API response remains controlled by the requested top_n.
+    recommendations = apply_artist_diversity(
         candidates,
         top_n
-    ).head(top_n).reset_index(drop=True)
+    )
+
+    recommendations = recommendations.head(
+        top_n
+    ).reset_index(drop=True)
+
+
+    return recommendations

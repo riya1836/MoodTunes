@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
-  Home, Compass, Heart, Clock3, Settings, Search, Bell,
+  Home, Compass, Heart, Clock3, Settings, Search,
   Play, ChevronRight, ChevronDown, Music2, Sparkles, Menu, X,
   Headphones, Sun, Leaf, CloudRain, Zap, MoonStar,
   Library, Bookmark, SlidersHorizontal, Plus, ListMusic, Trash2, ArrowLeft, Pencil, ChevronUp, Check,
@@ -803,7 +803,7 @@ function App() {
       const recommendations = await getMadeForYouRecommendations(10);
       setMadeForYouSongs(recommendations);
       if (!recommendations.length) {
-        setMadeForYouError("We couldn't find new tracks yet. Like, dislike, save, or add a few songs to playlists and try again.");
+        setMadeForYouError("We couldn't find new recommendations yet. Listen to some songs for at least 20 seconds, or interact with tracks to build your taste profile.");
       }
     } catch (err) {
       setMadeForYouError(err.message || "Could not load your recommendations.");
@@ -1432,7 +1432,6 @@ function App() {
               )}
             </div>
             <div className="flex items-center gap-4">
-              <button className="relative rounded-full border border-white/[0.07] p-3 text-gray-400 hover:text-white"><Bell size={19} /></button>
               <button onClick={() => navigate("Settings")} className="flex h-10 w-10 items-center justify-center rounded-full border border-pink-400/30 bg-gradient-to-br from-pink-500 to-purple-700 text-sm font-bold">{accountInitial}</button>
             </div>
           </header>
@@ -1472,7 +1471,7 @@ function App() {
                   <span className="bg-gradient-to-r from-pink-400 to-purple-400 bg-clip-text text-transparent">feels like you.</span>
                 </h1>
                 <p className="mt-5 max-w-xl text-sm leading-7 text-gray-400 sm:text-base">
-                  Explore music through moods, discover similar tracks, and find recommendations that learn from your preferences.
+                  Explore music through moods, discover similar tracks, and get personalised recommendations shaped by your listening history and music preferences.
                 </p>
               </section>
 
@@ -1504,7 +1503,7 @@ function App() {
                   <div className="max-w-2xl">
                     <div className="mb-3 flex items-center gap-2 text-pink-400"><Sparkles size={18} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Behind the music</span></div>
                     <h2 className="text-2xl font-bold">Curious about the science behind your recommendations?</h2>
-                    <p className="mt-3 text-sm leading-6 text-gray-400">See how audio features, similarity algorithms and your feedback work together to find music you may enjoy.</p>
+                    <p className="mt-3 text-sm leading-6 text-gray-400">Discover how audio features, recommendation algorithms, listening history and your music preferences work together to make music discovery more personal.</p>
                   </div>
                   <button onClick={() => navigate("How It Works")} className="shrink-0 flex items-center justify-center gap-2 rounded-full bg-pink-500 px-6 py-3 text-sm font-semibold transition hover:bg-pink-400">How it works <ChevronRight size={17} /></button>
                 </div>
@@ -1568,10 +1567,10 @@ function App() {
               <article className="rounded-2xl border border-pink-500/15 bg-gradient-to-br from-pink-500/[0.08] via-purple-500/[0.05] to-transparent p-6 sm:p-7">
                 <div className="flex items-center gap-3">
                   <div className="rounded-xl bg-pink-500/10 p-3 text-pink-300"><Heart size={22} /></div>
-                  <div><p className="text-xs font-semibold uppercase tracking-wider text-pink-300">Personalisation</p><h2 className="text-xl font-bold">Your feedback helps shape the list</h2></div>
+                  <div><p className="text-xs font-semibold uppercase tracking-wider text-pink-300">Personalisation</p><h2 className="text-xl font-bold">Your listening and feedback shape the list</h2></div>
                 </div>
                 <p className="mt-4 max-w-4xl text-sm leading-7 text-gray-300">
-                  When you like or dislike tracks, MoodTunes uses those explicit signals to estimate which audio characteristics you tend to prefer. It also records qualified listening activity — tracks you actually listen to for at least 20 seconds — in your listening history. This creates an additional implicit signal that can support future personalisation; repeated listening may offer useful context, while likes and dislikes remain the clearer preference signals. The current personalised reranking uses your explicit feedback and starts after the minimum feedback threshold is reached.
+                  MoodTunes uses both explicit and implicit feedback to personalise music discovery. Likes and dislikes are explicit signals that help estimate your music preferences. Qualified listening activity is recorded when you listen to a track for at least 20 seconds. Made for You combines these listening signals with your saved tracks and playlist additions to build a weighted audio-feature preference profile. Each distinct qualifying listened track contributes once, while explicit likes and dislikes take priority over implicit signals. The system uses cosine similarity to rank tracks against your overall music taste. Mood-based recommendations use a separate mood-matching approach, with additional personalisation based on explicit feedback after the minimum feedback threshold is reached.
                 </p>
               </article>
 
@@ -1602,7 +1601,7 @@ function App() {
                 <PageIntro
                   eyebrow="YOUR PERSONAL SOUNDTRACK"
                   title="Made for You"
-                  description="Recommendations shaped by the tracks you like, dislike, save, and add to playlists."
+                  description="Recommendations shaped by your listening history, likes, dislikes, saved tracks, and playlists."
                 />
                 <button
                   onClick={loadMadeForYou}
@@ -1641,7 +1640,7 @@ function App() {
                     onSave={toggleSave}
                     onPlay={handlePlay}
                     emptyTitle="Your recommendations are waiting"
-                    emptyText="Like, dislike, save, or add some tracks to playlists to build your taste profile."
+                    emptyText="Listen to songs for at least 20 seconds, like or dislike tracks, save favourites, or add songs to playlists to build your taste profile."
                   />
                 </>
               )}
@@ -2207,7 +2206,7 @@ function LandingScreen({ onGetStarted, onLogin }) {
             {[
               { icon: Sun, title: "Choose a mood", text: "Start with Happy, Calm, Sad, Energetic or Focus and explore a curated set of recommendations." },
               { icon: Compass, title: "Find your next track", text: "Search the catalogue and discover songs with audio characteristics similar to a track you enjoy." },
-              { icon: Heart, title: "Make it yours", text: "Like songs, save favourites and organise tracks into playlists in your personal library." },
+              { icon: Heart, title: "Make it yours", text: "Listen to tracks, like songs, save favourites and organise music into playlists to shape your personal recommendations." },
             ].map(({ icon: Icon, title, text }, index) => (
               <motion.article key={title} initial={{ opacity: 0, y: 14 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ delay: index * 0.08 }} className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 transition hover:border-pink-400/25 hover:bg-white/[0.04]">
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-pink-500/10 text-pink-300"><Icon size={21} /></div>
@@ -2228,7 +2227,7 @@ function LandingScreen({ onGetStarted, onLogin }) {
                 Not just what is popular. <span className="bg-gradient-to-r from-pink-300 to-violet-300 bg-clip-text text-transparent">What fits your vibe.</span>
               </h2>
               <p className="mt-4 max-w-2xl text-sm leading-7 text-gray-300/75 sm:text-base">
-                MoodTunes uses machine-learning concepts and audio-feature analysis to make music discovery more personal. It looks at characteristics such as energy, danceability, valence and tempo to help surface tracks that match a mood or sound.
+                MoodTunes uses audio-feature analysis and recommendation algorithms to make music discovery more personal. It looks at characteristics such as energy, danceability, valence and tempo to match tracks to a mood or sound. Made for You also uses your listening history, likes, dislikes, saved tracks and playlists to build an overall music preference profile.
               </p>
               <p className="mt-3 text-xs leading-6 text-gray-500">
                 Curious about the technology? Explore <span className="font-semibold text-pink-200">Know How It Works</span> for a closer look at the recommendation approach.
@@ -2239,7 +2238,7 @@ function LandingScreen({ onGetStarted, onLogin }) {
                 { label: "Audio features", value: "Understand the sound", icon: Music2 },
                 { label: "Similarity", value: "Discover related tracks", icon: Compass },
                 { label: "Mood profiles", value: "Explore by feeling", icon: Heart },
-                { label: "Feedback", value: "Refine your discovery", icon: SlidersHorizontal },
+                { label: "Listening & feedback", value: "Shape your soundtrack", icon: SlidersHorizontal },
               ].map(({ label, value, icon: Icon }) => (
                 <div key={label} className="rounded-2xl border border-white/[0.08] bg-black/20 p-4 sm:p-5">
                   <Icon size={19} className="text-pink-300" />
