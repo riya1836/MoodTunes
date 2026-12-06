@@ -317,6 +317,129 @@ def build_track_catalogue(df):
     return track_positions, track_metadata
 
 
+def _build_compact_track_catalogue(df):
+    """
+    Build a compact catalogue for the recommendation path.
+
+    Token sets are stored in position-aligned lists instead of nested
+    dictionaries keyed by every track ID. Duplicate track IDs still
+    merge all artist and genre associations into their first row.
+    """
+    track_positions = {}
+    artist_tokens_by_position = [None] * len(df)
+    genre_tokens_by_position = [None] * len(df)
+
+    genre_columns = [
+        column
+        for column in ("track_genre", "genres")
+        if column in df.columns
+    ]
+
+    for position, row in enumerate(df.itertuples(index=False)):
+        track_id = normalize_track_id(getattr(row, "track_id"))
+
+        if track_id is None:
+            continue
+
+        if track_id not in track_positions:
+            track_positions[track_id] = position
+            artist_tokens_by_position[position] = set()
+            genre_tokens_by_position[position] = set()
+
+        catalogue_position = track_positions[track_id]
+
+        artist_tokens_by_position[catalogue_position].update(
+            split_metadata(getattr(row, "artists"))
+        )
+
+        for column in genre_columns:
+            genre_tokens_by_position[catalogue_position].update(
+                split_metadata(getattr(row, column))
+            )
+
+    return (
+        track_positions,
+        artist_tokens_by_position,
+        genre_tokens_by_position,
+    )
+
+
+def _build_compact_token_preferences(
+    track_weights,
+    track_positions,
+    tokens_by_position,
+):
+    """Build weighted token preferences without per-track metadata dicts."""
+    positive_preferences = defaultdict(float)
+    negative_preferences = defaultdict(float)
+
+    for track_id, weight in track_weights.items():
+        position = track_positions.get(track_id)
+
+        if position is None:
+            continue
+
+        tokens = tokens_by_position[position]
+
+        if not tokens:
+            continue
+
+        target = positive_preferences if weight > 0 else negative_preferences
+        token_weight = abs(weight) / len(tokens)
+
+        for token in tokens:
+            target[token] += token_weight
+
+    return dict(positive_preferences), dict(negative_preferences)
+
+
+def _calculate_compact_metadata_scores(
+    candidate_positions,
+    tokens_by_position,
+    positive_preferences,
+    negative_preferences,
+):
+    """Score candidates directly from position-aligned token sets."""
+    normalized_positive = normalize_token_preferences(positive_preferences)
+    normalized_negative = normalize_token_preferences(negative_preferences)
+
+    scores = np.zeros(len(candidate_positions), dtype=float)
+
+    for index, position in enumerate(candidate_positions):
+        tokens = tokens_by_position[position]
+
+        if not tokens:
+            continue
+
+        token_score = sum(
+            normalized_positive.get(token, 0.0)
+            - normalized_negative.get(token, 0.0)
+            for token in tokens
+        )
+
+        scores[index] = token_score / len(tokens)
+
+    return scores
+
+
+def _chunked_cosine_similarity(X, positions, profile, chunk_size=8192):
+    """
+    Calculate cosine similarity in batches to avoid copying the entire
+    candidate feature matrix into memory at once.
+    """
+    scores = np.empty(len(positions), dtype=float)
+
+    for start in range(0, len(positions), chunk_size):
+        end = min(start + chunk_size, len(positions))
+        batch_positions = positions[start:end]
+        scores[start:end] = cosine_similarity(
+            X[batch_positions],
+            profile,
+        ).ravel()
+
+    return scores
+
+
 # ============================================================
 # 6. BUILD ARTIST AND GENRE PREFERENCE PROFILES
 # ============================================================
@@ -611,7 +734,11 @@ def get_made_for_you_recommendations(
     )
 
     # STEP 2: Build unique-track catalogue.
-    track_positions, track_metadata = build_track_catalogue(df)
+    (
+        track_positions,
+        artist_tokens_by_position,
+        genre_tokens_by_position,
+    ) = _build_compact_track_catalogue(df)
 
     # STEP 3: Match interactions with dataset tracks.
     positive_positions = []
@@ -682,16 +809,16 @@ def get_made_for_you_recommendations(
         ).reshape(1, -1)
 
     # STEP 6: Build artist and genre preferences.
-    positive_artists, negative_artists = build_token_preferences(
+    positive_artists, negative_artists = _build_compact_token_preferences(
         track_weights,
-        track_metadata,
-        "artists"
+        track_positions,
+        artist_tokens_by_position,
     )
 
-    positive_genres, negative_genres = build_token_preferences(
+    positive_genres, negative_genres = _build_compact_token_preferences(
         track_weights,
-        track_metadata,
-        "genres"
+        track_positions,
+        genre_tokens_by_position,
     )
 
     # STEP 7: Print debugging information.
@@ -712,57 +839,43 @@ def get_made_for_you_recommendations(
     ]
 
     candidates = df.iloc[candidate_positions].copy()
-    candidate_vectors = X[candidate_positions]
 
-    # STEP 9: Calculate audio similarity.
-    audio_scores = np.zeros(
-        len(candidate_positions),
-        dtype=float
-    )
+    # STEP 9: Calculate audio similarity in batches.
+    # This avoids allocating a second full-size candidate feature matrix.
+    audio_scores = np.zeros(len(candidate_positions), dtype=float)
 
     if positive_profile is not None:
-        audio_scores += cosine_similarity(
-            candidate_vectors,
-            positive_profile
-        ).ravel()
+        audio_scores += _chunked_cosine_similarity(
+            X,
+            candidate_positions,
+            positive_profile,
+        )
 
     if negative_profile is not None:
-        audio_scores -= cosine_similarity(
-            candidate_vectors,
-            negative_profile
-        ).ravel()
+        audio_scores -= _chunked_cosine_similarity(
+            X,
+            candidate_positions,
+            negative_profile,
+        )
 
-    # STEP 10: Calculate artist preference scores.
-    artist_metadata = {
-        track_id: {
-            "current_tokens": track_metadata[track_id]["artists"]
-        }
-        for track_id in candidate_track_ids
-    }
-
-    artist_scores = calculate_metadata_score(
-        candidate_track_ids,
-        artist_metadata,
+    # STEP 10: Calculate artist preference scores directly from
+    # position-aligned token sets; no candidate metadata dictionaries.
+    artist_scores = _calculate_compact_metadata_scores(
+        candidate_positions,
+        artist_tokens_by_position,
         positive_artists,
-        negative_artists
+        negative_artists,
     )
 
     # STEP 10A: Diagnose candidates matching a disliked artist.
     # This is diagnostic only; it does not change recommendation scores.
 
     # STEP 11: Calculate genre preference scores.
-    genre_metadata = {
-        track_id: {
-            "current_tokens": track_metadata[track_id]["genres"]
-        }
-        for track_id in candidate_track_ids
-    }
-
-    genre_scores = calculate_metadata_score(
-        candidate_track_ids,
-        genre_metadata,
+    genre_scores = _calculate_compact_metadata_scores(
+        candidate_positions,
+        genre_tokens_by_position,
         positive_genres,
-        negative_genres
+        negative_genres,
     )
 
 
