@@ -17,6 +17,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from src.data_preprocessing import load_and_prepare_tracks
+from src.dataset_loader import ensure_dataset_available
 from src.clustering import load_pipeline_artifacts
 from src.feature_engineering import transform_audio_features
 
@@ -88,6 +89,9 @@ async def lifespan(app: FastAPI):
     )
 
     models_path = PROJECT_ROOT / "models"
+
+    # Verify or download the exact dataset before loading.
+    ensure_dataset_available(dataset_path)
 
     df = load_and_prepare_tracks(dataset_path)
 
@@ -460,7 +464,6 @@ def search_tracks(
 
     tracks = app.state.df.copy()
 
-    # Normalise searchable fields so missing values never break matching.
     title = tracks["track_name"].fillna("").astype(str)
     artists = tracks["artists"].fillna("").astype(str)
 
@@ -468,8 +471,6 @@ def search_tracks(
     title_lower = title.str.casefold()
     artists_lower = artists.str.casefold()
 
-    # Search both fields. For multi-word queries, require every query token
-    # to appear somewhere in the combined title + artist text.
     query_tokens = [token for token in query_lower.split() if token]
     combined_lower = title_lower + " " + artists_lower
 
@@ -491,7 +492,6 @@ def search_tracks(
 
     matches = tracks[token_match | title_contains | artist_contains].copy()
 
-    # Keep the optional artist filter as an additional narrowing condition.
     if artist and artist.strip():
         matches = matches[
             matches["artists"].fillna("").astype(str).str.contains(
@@ -511,8 +511,6 @@ def search_tracks(
     matched_title = matches["track_name"].fillna("").astype(str)
     matched_artists = matches["artists"].fillna("").astype(str)
 
-    # Rank exact title matches first, then title prefixes, then exact artist
-    # matches and artist prefixes. General title/artist matches follow.
     matches["_exact_title"] = (
         matched_title.str.casefold() == query_lower
     )
@@ -840,8 +838,6 @@ def fetch_saved_tracks(user: dict = Depends(get_current_user)):
         return {"saved_tracks": result}
 
     except httpx.HTTPStatusError as exc:
-        # Diagnostic details are printed only in the backend terminal.
-        # Do not print request headers or access tokens.
         print(
             "Supabase saved_tracks request failed:",
             "status =", exc.response.status_code,
