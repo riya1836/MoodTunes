@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import json
+import os
 from typing import Literal
 
 import httpx
@@ -127,9 +128,18 @@ app = FastAPI(
 # CORS
 # --------------------------------------------------
 
+cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -303,12 +313,14 @@ def refresh_auth_session(request: RefreshTokenRequest):
     Exchange a Supabase refresh token for a fresh access token.
     The refresh token is sent by the authenticated frontend session.
     """
+
     try:
         response = client.post(
             "/auth/v1/token",
             params={"grant_type": "refresh_token"},
             json={"refresh_token": request.refresh_token},
         )
+
         response.raise_for_status()
         return response.json()
 
@@ -457,8 +469,7 @@ def search_tracks(
     artists_lower = artists.str.casefold()
 
     # Search both fields. For multi-word queries, require every query token
-    # to appear somewhere in the combined title + artist text. This allows
-    # searches such as "Taylor Swift Anti-Hero".
+    # to appear somewhere in the combined title + artist text.
     query_tokens = [token for token in query_lower.split() if token]
     combined_lower = title_lower + " " + artists_lower
 
@@ -471,6 +482,7 @@ def search_tracks(
         regex=False,
         na=False,
     )
+
     artist_contains = artists_lower.str.contains(
         query_lower,
         regex=False,
@@ -504,15 +516,19 @@ def search_tracks(
     matches["_exact_title"] = (
         matched_title.str.casefold() == query_lower
     )
+
     matches["_title_starts"] = (
         matched_title.str.casefold().str.startswith(query_lower)
     )
+
     matches["_exact_artist"] = (
         matched_artists.str.casefold() == query_lower
     )
+
     matches["_artist_starts"] = (
         matched_artists.str.casefold().str.startswith(query_lower)
     )
+
     matches["_title_contains"] = (
         matched_title.str.casefold().str.contains(
             query_lower,
@@ -528,6 +544,7 @@ def search_tracks(
         "_artist_starts",
         "_title_contains",
     ]
+
     ascending = [False] * len(sort_columns)
 
     if "popularity" in matches.columns:
@@ -787,6 +804,7 @@ def remove_feedback(
             detail="Unable to delete feedback.",
         )
 
+
 # --------------------------------------------------
 # Saved tracks endpoints
 # --------------------------------------------------
@@ -802,12 +820,17 @@ def save_library_track(
             request.track_id,
             user["access_token"],
         )
+
         return {
             "message": "Track saved successfully.",
             "data": result,
         }
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to save track.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to save track.",
+        )
 
 
 @app.get("/library/saved")
@@ -824,6 +847,7 @@ def fetch_saved_tracks(user: dict = Depends(get_current_user)):
             "status =", exc.response.status_code,
             "response =", exc.response.text[:1000],
         )
+
         raise HTTPException(
             status_code=502,
             detail="Unable to retrieve saved tracks. Check backend terminal for Supabase error.",
@@ -831,6 +855,7 @@ def fetch_saved_tracks(user: dict = Depends(get_current_user)):
 
     except httpx.RequestError as exc:
         print("Supabase saved_tracks connection error:", repr(exc))
+
         raise HTTPException(
             status_code=502,
             detail="Could not connect to Supabase while retrieving saved tracks.",
@@ -843,10 +868,19 @@ def unsave_library_track(
     user: dict = Depends(get_current_user),
 ):
     try:
-        remove_saved_track(user["user_id"], track_id, user["access_token"])
+        remove_saved_track(
+            user["user_id"],
+            track_id,
+            user["access_token"],
+        )
+
         return {"message": "Track removed from saved tracks."}
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to remove saved track.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to remove saved track.",
+        )
 
 
 # --------------------------------------------------
@@ -860,13 +894,28 @@ def add_playlist(
 ):
     try:
         result = create_playlist(
-            user["user_id"], request.name, user["access_token"], request.description
+            user["user_id"],
+            request.name,
+            user["access_token"],
+            request.description,
         )
-        return {"message": "Playlist created successfully.", "data": result}
+
+        return {
+            "message": "Playlist created successfully.",
+            "data": result,
+        }
+
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        )
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to create playlist.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to create playlist.",
+        )
 
 
 @app.get("/library/playlists")
@@ -874,8 +923,12 @@ def fetch_playlists(user: dict = Depends(get_current_user)):
     try:
         result = get_playlists(user["user_id"], user["access_token"])
         return {"playlists": result}
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=502, detail="Unable to retrieve playlists.")
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve playlists.",
+        )
 
 
 @app.patch("/library/playlists/{playlist_id}")
@@ -886,13 +939,28 @@ def update_playlist(
 ):
     try:
         result = rename_playlist(
-            user["user_id"], playlist_id, request.name, user["access_token"]
+            user["user_id"],
+            playlist_id,
+            request.name,
+            user["access_token"],
         )
-        return {"message": "Playlist renamed successfully.", "data": result}
+
+        return {
+            "message": "Playlist renamed successfully.",
+            "data": result,
+        }
+
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        )
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to rename playlist.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to rename playlist.",
+        )
 
 
 @app.delete("/library/playlists/{playlist_id}")
@@ -901,10 +969,19 @@ def remove_playlist(
     user: dict = Depends(get_current_user),
 ):
     try:
-        delete_playlist(user["user_id"], playlist_id, user["access_token"])
+        delete_playlist(
+            user["user_id"],
+            playlist_id,
+            user["access_token"],
+        )
+
         return {"message": "Playlist deleted successfully."}
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to delete playlist.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to delete playlist.",
+        )
 
 
 # --------------------------------------------------
@@ -919,12 +996,23 @@ def add_playlist_track(
 ):
     try:
         result = add_track_to_playlist(
-            user["user_id"], playlist_id, request.track_id,
-            user["access_token"], request.position
+            user["user_id"],
+            playlist_id,
+            request.track_id,
+            user["access_token"],
+            request.position,
         )
-        return {"message": "Track added to playlist.", "data": result}
+
+        return {
+            "message": "Track added to playlist.",
+            "data": result,
+        }
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to add track to playlist.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to add track to playlist.",
+        )
 
 
 @app.get("/library/playlists/{playlist_id}/tracks")
@@ -933,10 +1021,19 @@ def fetch_playlist_tracks(
     user: dict = Depends(get_current_user),
 ):
     try:
-        result = get_playlist_tracks(user["user_id"], playlist_id, user["access_token"])
+        result = get_playlist_tracks(
+            user["user_id"],
+            playlist_id,
+            user["access_token"],
+        )
+
         return {"tracks": result}
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=502, detail="Unable to retrieve playlist tracks.")
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve playlist tracks.",
+        )
 
 
 @app.delete("/library/playlists/{playlist_id}/tracks/{track_id}")
@@ -947,11 +1044,19 @@ def remove_playlist_track(
 ):
     try:
         remove_track_from_playlist(
-            user["user_id"], playlist_id, track_id, user["access_token"]
+            user["user_id"],
+            playlist_id,
+            track_id,
+            user["access_token"],
         )
+
         return {"message": "Track removed from playlist."}
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to remove track from playlist.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to remove track from playlist.",
+        )
 
 
 @app.put("/library/playlists/{playlist_id}/tracks/reorder")
@@ -962,14 +1067,28 @@ def reorder_tracks(
 ):
     try:
         result = reorder_playlist_tracks(
-            user["user_id"], playlist_id, request.track_ids, user["access_token"]
+            user["user_id"],
+            playlist_id,
+            request.track_ids,
+            user["access_token"],
         )
-        return {"message": "Playlist order updated.", "data": result}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to reorder playlist tracks.")
 
+        return {
+            "message": "Playlist order updated.",
+            "data": result,
+        }
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        )
+
+    except httpx.HTTPStatusError:
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to reorder playlist tracks.",
+        )
 
 
 # --------------------------------------------------
@@ -990,13 +1109,29 @@ def record_listening_event(
             listened_seconds=request.listened_seconds,
             access_token=user["access_token"],
         )
-        return {"message": "Listening event saved successfully.", "data": result}
+
+        return {
+            "message": "Listening event saved successfully.",
+            "data": result,
+        }
+
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        )
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=400, detail="Unable to save listening history.")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to save listening history.",
+        )
+
     except httpx.RequestError:
-        raise HTTPException(status_code=502, detail="Could not connect to the listening history service.")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to the listening history service.",
+        )
 
 
 @app.get("/listening-history")
@@ -1010,11 +1145,20 @@ def fetch_listening_history(
             access_token=user["access_token"],
             limit=limit,
         )
+
         return {"listening_history": result}
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=502, detail="Unable to retrieve listening history.")
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve listening history.",
+        )
+
     except httpx.RequestError:
-        raise HTTPException(status_code=502, detail="Could not connect to the listening history service.")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to the listening history service.",
+        )
 
 
 @app.delete("/listening-history")
@@ -1024,8 +1168,20 @@ def clear_listening_history(user: dict = Depends(get_current_user)):
             user_id=user["user_id"],
             access_token=user["access_token"],
         )
-        return {"message": "Listening history cleared successfully.", "data": result}
+
+        return {
+            "message": "Listening history cleared successfully.",
+            "data": result,
+        }
+
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=502, detail="Unable to clear listening history.")
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to clear listening history.",
+        )
+
     except httpx.RequestError:
-        raise HTTPException(status_code=502, detail="Could not connect to the listening history service.")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to the listening history service.",
+        )
